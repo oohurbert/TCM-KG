@@ -1,0 +1,8 @@
+pulse_id,location,weight
+PU:浮,LOC:表,0.9
+PU:沉,LOC:里,0.9
+PU:弦,LOC:肝,0.8
+PU:濡,LOC:脾,0.5
+PU:滑,LOC:脾,0.4
+PU:迟,LOC:里,0.6
+PU:数,LOC:里,0.6

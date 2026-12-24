@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中医智能查询 · 知识图谱</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="seal">醫</span>
+    <h1>中医智能查询</h1>
+    <span class="ver">本地图谱 · P12.1</span>
+  </div>
+  <div class="stats" id="stats"></div>
+  <button class="btn" id="btnAdmin" title="增改删数据（写回 data/*.csv 后自动重建库）">数据管理</button>
+</header>
+
+<main class="layout">
+  <section class="pane left">
+    <div class="search">
+      <input id="q" placeholder="输入症状，空格分隔：咳嗽 黄痰 发热" autocomplete="off" spellcheck="false">
+      <button id="go" class="btn primary">查询</button>
+      <button id="toggleQuick" class="btn" title="显示/隐藏症状标签">标签</button>
+      <div class="ac" id="ac" hidden></div>
+    </div>
+
+    <div class="chips" id="chips"></div>
+
+    <div class="quick" id="quick"></div>
+
+    <div class="results" id="results">
+      <div class="empty">
+        点上面的症状标签，或直接输入「咳嗽 黄痰 发热」。
+        <br><span class="dim">修饰标签要先选一个症状，再选「黄」「白」这类词，会拼成「黄痰」。</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane right">
+    <div class="toolbar">
+      <select class="btn" id="layoutMode" title="切换布局">
+        <option value="layered">层次布局</option>
+        <option value="breadthfirst">树形</option>
+        <option value="cose">力导向</option>
+        <option value="concentric">同心圆</option>
+        <option value="grid">网格</option>
+      </select>
+      <button class="btn" id="relayout">重排</button>
+      <button class="btn" id="fit">适应</button>
+      <span class="zoomtag" id="zoomTag" hidden></span>
+      <button class="btn" id="png">导出 PNG</button>
+      <label class="chk"><input type="checkbox" id="onlySeed"> 只看结果相关</label>
+      <span class="hint">单击看详情 · 双击展开邻居</span>
+    </div>
+    <div id="cy"></div>
+    <div class="legend" id="legend"></div>
+    <div class="detail" id="detail" hidden></div>
+  </section>
+</main>
+
+<div class="admin" id="admin" hidden>
+  <div class="a-head">
+    <b>数据管理</b>
+    <span class="dim">改动写回 data/*.csv，保存后自动重建图库（单表约 0.2 秒）</span>
+    <span class="a-msg" id="aMsg"></span>
+    <button class="btn mini" id="aUndo" title="撤销上一次写入">撤销上一步</button>
+    <button class="btn" id="aClose">关闭</button>
+  </div>
+  <div class="a-body">
+    <aside class="a-list" id="aList"></aside>
+    <section class="a-main">
+      <div class="a-bar">
+        <b id="aTitle">—</b><span class="a-note dim" id="aNote"></span>
+        <input id="aQ" placeholder="在本表内筛选（按任意列）" autocomplete="off">
+        <button class="btn mini" id="aNew">＋ 新增行</button>
+        <span class="a-count dim" id="aCount"></span>
+      </div>
+      <div class="a-grid" id="aGrid"></div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="cytoscape.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+part_id,location,weight,kind
+PP:左寸,LOC:心,1.0,候
+PP:左寸,LOC:小肠,0.5,候
+PP:左关,LOC:肝,1.0,候
+PP:左关,LOC:胆,0.6,候
+PP:左尺,LOC:肾,1.0,候
+PP:左尺,LOC:膀胱,0.5,候
+PP:右寸,LOC:肺,1.0,候
+PP:右寸,LOC:大肠,0.5,候
+PP:右关,LOC:脾,1.0,候
+PP:右关,LOC:胃,0.8,候
+PP:右尺,LOC:肾,0.8,候
+PP:右尺,LOC:三焦,0.3,候

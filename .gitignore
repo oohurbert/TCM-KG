@@ -1,0 +1,13 @@
+# 图库（可随时用 data/*.csv 重建）
+tcm.kuzu
+tcm.kuzu.wal
+tcm.kuzu.lock
+tcm.kuzu.tmp
+
+# Python
+__pycache__/
+*.pyc
+
+# 打包产物
+*.zip
+#（注：内容由AI生成）
