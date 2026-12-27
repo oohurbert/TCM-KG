@@ -30,7 +30,7 @@ except ImportError:
     sys.exit("缺依赖：pip install kuzu   （国内：加 -i https://mirrors.aliyun.com/pypi/simple/）")
 
 ROOT = Path(__file__).resolve().parent
-BUILD = "P12.1"   # 版本戳：前后端一致性靠它
+BUILD = "P13.4"   # 版本戳：前后端一致性靠它
 DEFAULT_DB = ROOT / "tcm.kuzu"
 
 
@@ -120,15 +120,18 @@ CREATE NODE TABLE IF NOT EXISTS Formula(uid STRING, name STRING, primary_clause_
 CREATE NODE TABLE IF NOT EXISTS Herb(uid STRING, name STRING, latin STRING, bcao_grade STRING, toxicity STRING,
   flavor STRING, nature STRING, meridian STRING, efficacy STRING,
   bc_part STRING, bc_seq INT64, indication STRING, bc_text STRING, bc_source STRING, source STRING,
-  aliases STRING, PRIMARY KEY(uid));
+  aliases STRING, note STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Symptom(uid STRING, name STRING, body_part STRING, aliases STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Alias(uid STRING, text STRING, note STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Location(uid STRING, name STRING, category STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Nature(uid STRING, name STRING, grp STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS SymptomQualifier(uid STRING, dimension STRING, value STRING, PRIMARY KEY(uid));
-CREATE NODE TABLE IF NOT EXISTS Syndrome(uid STRING, name STRING, system STRING, source STRING, std_code STRING, note STRING, def STRING, aliases STRING, PRIMARY KEY(uid));
+CREATE NODE TABLE IF NOT EXISTS Syndrome(uid STRING, name STRING, system STRING, source STRING, std_code STRING, note STRING, def STRING, aliases STRING,
+  grp STRING, manifestations STRING, mechanism_text STRING, treatment STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Pathogenesis(uid STRING, name STRING, PRIMARY KEY(uid));
-CREATE NODE TABLE IF NOT EXISTS Disease(uid STRING, name STRING, category STRING, std_code STRING, PRIMARY KEY(uid));
+CREATE NODE TABLE IF NOT EXISTS Disease(uid STRING, name STRING, category STRING, std_code STRING,
+  overview STRING, cause STRING, pathogenesis STRING, location_text STRING, path_factor STRING, principle STRING, source STRING,
+  aliases STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS TreatmentMethod(uid STRING, name STRING, level STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS Decoction(uid STRING, water STRING, fire STRING, duration STRING, yield STRING, strain BOOL, dose_each STRING, temp STRING, raw STRING, PRIMARY KEY(uid));
 CREATE NODE TABLE IF NOT EXISTS DecoctionStep(uid STRING, seq INT64, action STRING, target STRING, PRIMARY KEY(uid));
@@ -184,6 +187,8 @@ CREATE REL TABLE IF NOT EXISTS H_MERIDIAN(FROM Herb TO Location, source STRING, 
 CREATE REL TABLE IF NOT EXISTS HAS_PULSE(FROM Syndrome TO Pulse, weight DOUBLE, source STRING);
 CREATE REL TABLE IF NOT EXISTS HAS_TONGUE(FROM Syndrome TO Tongue, weight DOUBLE, source STRING);
 CREATE REL TABLE IF NOT EXISTS SYN_IS_A(FROM Syndrome TO Syndrome, level STRING, basis STRING);
+CREATE REL TABLE IF NOT EXISTS HERB_SAME_AS(FROM Herb TO Herb, level STRING, basis STRING);
+CREATE REL TABLE IF NOT EXISTS SUBSTITUTE(FROM Herb TO Herb, kind STRING, scope STRING, limit_text STRING, basis STRING);
 CREATE REL TABLE IF NOT EXISTS SYN_ALIAS(FROM Syndrome TO Alias);
 CREATE REL TABLE IF NOT EXISTS MENTIONS_PULSE(FROM Clause TO Pulse, quote STRING, note STRING);
 CREATE REL TABLE IF NOT EXISTS MENTIONS_TONGUE(FROM Clause TO Tongue, quote STRING, note STRING);
@@ -677,6 +682,32 @@ def import_data(conn, d, verbose=True, only=None):
                         "source": v(r,"source")})
         cnt["饮片"] = len(rows)
 
+    # 教材/药典补录的药（党参、水牛角、川木通、关木通）：带性味、毒性、功效
+    rows = need("herb_extra.csv")
+    if rows:
+        for r in rows:
+            upsert_node(conn, "Herb", {"uid": v(r,"herb_id"), "name": v(r,"name"),
+                "flavor": v(r,"flavor"), "nature": v(r,"nature"), "toxicity": v(r,"toxicity"),
+                "efficacy": v(r,"efficacy"), "source": v(r,"source"), "note": v(r,"note")})
+        cnt["Herb(补录)"] = len(rows)
+
+    # 今用代用 / 法定替换：古方写什么仍连什么，这里只额外挂一条"今天用什么"的边
+    rows = need("herb_substitute.csv")
+    if rows:
+        n = 0
+        for r in rows:
+            a, b = v(r,"from_herb"), v(r,"to_herb")
+            miss = [u for u in (a, b)
+                    if not q(conn, "MATCH (x:Herb {uid:$u}) RETURN x.uid", {"u": u})]
+            if miss:
+                print(f"  跳过代用边 {a} → {b}：库中无 {', '.join(miss)}")
+                continue
+            link_props(conn, "Herb", a, "SUBSTITUTE", "Herb", b,
+                       {"kind": v(r,"kind"), "scope": v(r,"scope"),
+                        "limit_text": v(r,"limit_text"), "basis": v(r,"basis")})
+            n += 1
+        cnt["SUBSTITUTE"] = n
+
     rows = need("herb_meridian.csv")
     if rows:
         n = 0
@@ -697,7 +728,10 @@ def import_data(conn, d, verbose=True, only=None):
     if rows:
         for r in rows:
             upsert_node(conn, "Herb", {"uid": v(r,"herb_id"), "name": v(r,"name")})
-            ex(conn, "MATCH (h:Herb {uid:$u}) SET h.source=$s, h.toxicity=$t",
+            # 已有性味/毒性的药（本经、药典补录）不覆盖，只给缺的填"待校"
+            ex(conn, "MATCH (h:Herb {uid:$u}) "
+                     "SET h.source = CASE WHEN h.source IS NULL OR h.source = '' THEN $s ELSE h.source END, "
+                     "    h.toxicity = CASE WHEN h.toxicity IS NULL OR h.toxicity = '' THEN $t ELSE h.toxicity END",
                {"u": v(r,"herb_id"), "s": v(r,"source"), "t": "待校"})
         cnt["Herb(教材)"] = len(rows)
 
@@ -832,33 +866,146 @@ def import_data(conn, d, verbose=True, only=None):
             n += 1
         cnt["TREATS(标准证)"] = n
 
+    # ------------------------------------------------- 病层：《中医内科学》53 病（与金匮病两套并存）
+    # 病、证型、代表方全部独立建节点：内科病 DIS:NK:xxx，证型 SYN:NK:xxx，只有方名的方 F:NK:xxx（组成待补）
+    # 证型与原库证候同名概率为 0，因此不复用，避免把六经/脏腑证与教材病证混成一锅。
+    rows = need("disease_nk.csv")
+    if rows:
+        for r in rows:
+            upsert_node(conn, "Disease", {"uid": v(r,"disease_id"), "name": v(r,"name"),
+                "category": v(r,"category"), "std_code": v(r,"std_code"),
+                "overview": v(r,"overview"), "cause": v(r,"cause"),
+                "pathogenesis": v(r,"pathogenesis"), "location_text": v(r,"location_text"),
+                "path_factor": v(r,"path_factor"), "principle": v(r,"principle"),
+                "source": v(r,"source"), "aliases": v(r,"aliases")})
+        cnt["Disease(内科)"] = len(rows)
+
+    rows = need("syndrome_nk.csv")
+    if rows:
+        for r in rows:
+            upsert_node(conn, "Syndrome", {"uid": v(r,"syndrome_id"), "name": v(r,"name"),
+                "system": v(r,"system"), "source": v(r,"source"),
+                "grp": v(r,"group"), "manifestations": v(r,"manifestations"),
+                "mechanism_text": v(r,"mechanism"), "treatment": v(r,"treatment")})
+        cnt["Syndrome(内科)"] = len(rows)
+
+    rows = need("disease_nk_syndrome.csv")
+    if rows:
+        for r in rows:
+            link(conn, "Syndrome", v(r,"syndrome_id"), "IN_DISEASE", "Disease", v(r,"disease_id"))
+        cnt["IN_DISEASE(内科)"] = len(rows)
+
+    rows = need("formula_nk.csv")
+    if rows:
+        for r in rows:
+            upsert_node(conn, "Formula", {"uid": v(r,"formula_id"), "name": v(r,"name"),
+                "source_type": v(r,"source_type"), "comp_raw": "（组成待补）", "herb_count": 0})
+        cnt["Formula(内科)"] = len(rows)
+
+    # 教材方名与库内同方异写（千金苇茎汤＝苇茎汤 之类）：不另建节点，落成别名，保证能查到
+    rows = need("formula_nk_alias_apply.csv")
+    if rows:
+        n = 0
+        for r in rows:
+            fuid = v(r,"formula_id"); al = v(r,"alias")
+            cur = q(conn, "MATCH (f:Formula {uid:$u}) RETURN f.aliases", {"u": fuid})
+            if not cur or not al:
+                continue
+            parts = [x for x in (cur[0][0] or "").split("|") if x]
+            if al not in parts:
+                parts.append(al)
+                ex(conn, "MATCH (f:Formula {uid:$u}) SET f.aliases=$a", {"u": fuid, "a": "|".join(parts)})
+                n += 1
+        cnt["同方异名(内科)"] = n
+
+    rows = need("formula_nk_syndrome.csv")
+    if rows:
+        for r in rows:
+            link_props(conn, "Formula", v(r,"formula_id"), "TREATS", "Syndrome", v(r,"syndrome_id"),
+                       {"source_type": "中医内科学（待校）"})
+        cnt["TREATS(内科)"] = len(rows)
+
+    # 教材"临床表现"原文里机械抽出的症状/舌/脉：权重折半（0.6/0.5），标"待校"，
+    # 让内科证型能被症状查得到，但不要盖过有条文依据的经方证。
+    rows = need("syndrome_nk_evidence.csv")
+    if rows:
+        # 症状节点在本段之后才由 symptoms.csv 建（曾因此静默丢掉 1003 条边、日志照样打 0），先兜底 upsert
+        for r in rows:
+            uid_s = v(r,"symptom_id")
+            if not q(conn, "MATCH (s:Symptom {uid:$u}) RETURN 1", {"u": uid_s}):
+                upsert_node(conn, "Symptom", {"uid": uid_s, "name": v(r,"hit") or uid_s[2:]})
+        for r in rows:
+            link_props(conn, "Symptom", v(r,"symptom_id"), "EVIDENCE", "Syndrome", v(r,"syndrome_id"),
+                       {"weight": 0.6, "source_type": v(r,"source_type")})
+        cnt["EVIDENCE(内科)"] = q(conn, "MATCH (:Symptom)-[r:EVIDENCE]->(:Syndrome) RETURN count(r)")[0][0]
+
+    rows = need("syndrome_nk_tongue.csv")
+    if rows:
+        for r in rows:
+            link_props(conn, "Syndrome", v(r,"syndrome_id"), "HAS_TONGUE", "Tongue", v(r,"tongue_id"),
+                       {"weight": 0.5, "source": v(r,"source")})
+        cnt["HAS_TONGUE(内科)"] = len(rows)
+
+    rows = need("syndrome_nk_pulse.csv")
+    if rows:
+        for r in rows:
+            link_props(conn, "Syndrome", v(r,"syndrome_id"), "HAS_PULSE", "Pulse", v(r,"pulse_id"),
+                       {"weight": 0.5, "source": v(r,"source")})
+        cnt["HAS_PULSE(内科)"] = len(rows)
+
     # 症状→证候直连证据（标准定义原文自动抽取，全部待校）
     rows = need("syndrome_evidence.csv")
     if rows:
+        # 注意：症状节点清单在后面才导入，这里先兜底 upsert，否则边的端点在库里不存在，
+        # Kuzu 的 MATCH 建边会静默失败——曾因此丢掉全部 391 条证据边，而日志照样打印行数。
+        for r in rows:
+            upsert_node(conn, "Symptom", {"uid": v(r,"symptom_id"), "name": v(r,"symptom_id")[2:]})
         for r in rows:
             link_props(conn, "Symptom", v(r,"symptom_id"), "EVIDENCE", "Syndrome", v(r,"syndrome_id"),
                        {"weight": float(v(r,"weight") or 1.0), "source_type": v(r,"source_type")})
-        cnt["EVIDENCE"] = len(rows)
+        cnt["EVIDENCE"] = q(conn, "MATCH (:Symptom)-[r:EVIDENCE]->(:Syndrome) RETURN count(r)")[0][0]
 
     rows = need("tb_syndrome_map.csv")
     if rows:
-        n = 0
+        # 双轨：教材主治证名不吞掉，另建教材证节点（SYN:TB:xxx），与归一的六经/脏腑证用 SYN_IS_A(异名) 相连；
+        # 方同时连两边：一条到六经证（人工确认映射），一条到教材证名（原名）。
+        n = n_tb = 0
         for r in rows:
             if (r.get("decision") or "").strip().lower() not in ("confirm", "yes", "1", "是"):
                 continue
             sid = (r.get("syndrome_id") or "").strip()
             if not sid:
                 continue
+            hit_sy = q(conn, "MATCH (s:Syndrome {uid:$s}) RETURN s.name", {"s": sid})
+            if not hit_sy:
+                continue
+            sn = hit_sy[0][0] or sid
+            tb_name = (r.get("textbook_name") or "").strip()
+            basis = (r.get("basis") or "").strip()
+            tbu = None
+            if tb_name and tb_name != sn:
+                tbu = "SYN:TB:" + tb_name
+                upsert_node(conn, "Syndrome", {"uid": tbu, "name": tb_name})
+                ex(conn, "MATCH (s:Syndrome {uid:$u}) SET s.system=$sy, s.source=$so, s.note=$no",
+                   {"u": tbu, "sy": "教材", "so": "方剂学教材（证名）",
+                    "no": f"教材主治证名；与「{sn}」同一证。{basis}".strip()})
+                link_props(conn, "Syndrome", tbu, "SYN_IS_A", "Syndrome", sid,
+                           {"level": "异名", "basis": basis or "教材主治证名"})
+                n_tb += 1
             for fname in (x.strip() for x in (r.get("formulas") or "").split("/")):
                 if not fname:
                     continue
                 hit = q(conn, "MATCH (f:Formula {name:$n}) RETURN f.uid LIMIT 1", {"n": fname})
-                if not hit or not q(conn, "MATCH (s:Syndrome {uid:$s}) RETURN 1", {"s": sid}):
+                if not hit:
                     continue
                 link(conn, "Formula", hit[0][0], "TREATS", "Syndrome", sid,
                      {"source_type": "教材证名映射（人工确认）"})
+                if tbu:
+                    link(conn, "Formula", hit[0][0], "TREATS", "Syndrome", tbu,
+                         {"source_type": "教材证名（原名）"})
                 n += 1
         cnt["TREATS(教材证名)"] = n
+        cnt["教材证名节点"] = n_tb
 
     rows = need("formula_tb_syndrome.csv")
     if rows:
@@ -886,6 +1033,13 @@ def import_data(conn, d, verbose=True, only=None):
                 "prep": v(r,"prep"), "dosage_raw": v(r,"dosage_raw"),
                 "dosage_g": float(dg) if dg else 0.0, "seq": int(v(r,"seq") or 0)})
             cnt["F_PREP"] = cnt.get("F_PREP", 0) + 1
+
+    rows = need("herb_same_as.csv")
+    if rows:
+        for r in rows:
+            link_props(conn, "Herb", v(r,"herb_id"), "HERB_SAME_AS", "Herb", v(r,"same_as_id"),
+                       {"level": v(r,"level"), "basis": v(r,"basis")})
+        cnt["HERB_SAME_AS"] = q(conn, "MATCH (:Herb)-[r:HERB_SAME_AS]->(:Herb) RETURN count(r)")[0][0]
 
     rows = need("symptoms.csv")
     if rows:
@@ -1158,6 +1312,22 @@ def import_data(conn, d, verbose=True, only=None):
 
 
     flush_alias()
+    # 教材常用词并入症状别名：让「嗳气 / 不寐 / 腹泻」这类说法也能查（只作别名，不新建症状节点）
+    rows = need("symptom_alias_nk.csv")
+    if rows:
+        n = 0
+        for r in rows:
+            su, al = v(r,"symptom_id"), v(r,"alias")
+            cur = q(conn, "MATCH (s:Symptom {uid:$u}) RETURN s.aliases", {"u": su})
+            if not cur or not al:
+                continue
+            parts = [x for x in (cur[0][0] or "").split("|") if x]
+            if al not in parts:
+                parts.append(al)
+                ex(conn, "MATCH (s:Symptom {uid:$u}) SET s.aliases=$a", {"u": su, "a": "|" + "|".join(parts) + "|"})
+                n += 1
+        cnt["症状别名(教材词)"] = n
+
     if alias_acc:
         cnt["别名(写入节点属性)"] = sum(len(t) for t in alias_acc.values())
 
@@ -1526,6 +1696,59 @@ def ask_data(conn, terms, min_weight=0.5, top=6):
                           "atoms": atoms, "formulas": forms})
         drows.sort(key=lambda r: (-r["score"], -r["hits"]))
         out["diseases"] = drows[:4]
+
+    # ---- 内科病证层（《中医内科学》53 病）：教材归纳的证型没有病机原子，不放进上面那套打分，
+    # 单列一段，按"临床表现里点名的症状/舌脉"命中数排序，最多 4 条，不抢经方证的位置。
+    if syms or n_ev:
+        nk = {}
+        if syms:
+            for su, cnt_ in q(conn, """MATCH (sy:Syndrome)<-[:EVIDENCE]-(s:Symptom)
+                                       WHERE s.uid IN $x AND sy.system = '内科病证'
+                                       RETURN sy.uid, count(s)""", {"x": syms}):
+                nk.setdefault(su, [0, 0.0, 0])[0] = cnt_
+        if pulses:
+            for su, w_ in q(conn, """MATCH (sy:Syndrome)-[r:HAS_PULSE]->(p:Pulse)
+                                     WHERE p.uid IN $x AND sy.system = '内科病证'
+                                     RETURN sy.uid, sum(r.weight)""", {"x": pulses}):
+                nk.setdefault(su, [0, 0.0, 0])[1] = float(w_ or 0)
+        if tongues:
+            for (su,) in q(conn, """MATCH (sy:Syndrome)-[:HAS_TONGUE]->(t:Tongue)
+                                    WHERE t.uid IN $x AND sy.system = '内科病证' RETURN DISTINCT sy.uid""", {"x": tongues}):
+                nk.setdefault(su, [0, 0.0, 0])[2] = 1
+        # 命中率而不是命中数：教材临床表现动辄列十几个症状，光看"命中几个"会让
+        # 症状清单最长的证（癌病·热毒炽盛这类）永远排第一。
+        n_all = {r[0]: r[1] for r in q(conn, """MATCH (sy:Syndrome)<-[:EVIDENCE]-(:Symptom)
+                                            WHERE sy.system = '内科病证'
+                                            RETURN sy.uid, count(*) """)}
+        shown_names = {x["name"] for x in out["syndromes"]}
+        rows_nk = []
+        for su, (c_, pw_, tw_) in nk.items():
+            if c_ < 2 and not (pw_ or tw_) and c_ < 1:
+                continue
+            if c_ == 1 and not (pw_ or tw_):
+                continue
+            base = q(conn, "MATCH (sy:Syndrome {uid:$s}) RETURN sy.name, sy.grp, sy.manifestations, sy.treatment", {"s": su})
+            if not base:
+                continue
+            nm, grp, mani, tre = base[0]
+            dys = [{"uid": d[0], "name": d[1]} for d in q(conn, """MATCH (sy:Syndrome {uid:$s})-[:IN_DISEASE]->(d:Disease)
+                                            RETURN d.uid, d.name""", {"s": su})]
+            forms = [{"uid": fu, "name": fn, "source": st} for fu, fn, st in
+                     q(conn, """MATCH (f:Formula)-[e:TREATS]->(sy:Syndrome {uid:$s})
+                                RETURN f.uid, f.name, e.source_type LIMIT 4""", {"s": su})]
+            if nm in shown_names:      # 经方证里已经报过同名的，不再重复报
+                continue
+            cov = c_ / max(n_all.get(su, c_), 1)
+            if cov < 0.5 and not (pw_ or tw_):     # 教材临床表现动辄十几条，命中率不到一半的多半是噪声
+                continue
+            sc = 0.55 * cov + 0.25 * min(c_ / 3.0, 1.0) + 0.12 * min(pw_, 1.0) + 0.08 * min(tw_, 1.0)
+            rows_nk.append({"uid": su, "name": nm, "group": grp or "", "diseases": dys,
+                            "manifestations": mani or "", "treatment": tre or "",
+                            "formulas": forms, "hits": c_, "total": n_all.get(su, c_),
+                            "pulse_hits": round(pw_, 2),
+                            "tongue_hits": tw_, "score": round(min(1.0, sc), 3)})
+        rows_nk.sort(key=lambda r: (-r["score"], -r["hits"]))
+        out["syndromes_nk"] = rows_nk[:3]
 
     # 按原文症状命中：一首方命中的症状越多越靠前，最多 12 首，证候里已出过的不重复
     shown = {f["uid"] for r in out["syndromes"] for f in r["formulas"]}

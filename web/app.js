@@ -17,14 +17,40 @@ const SIZE = {
   Decoction: 15, Aftercare: 14, Reaction: 14, Contraindication: 14,
   Pulse: 17, Tongue: 15, TongueArea: 12,
 };
-const ECOLOR = {
-  TREATS: '#c9a9c9', HAS_PULSE: '#d9c6e6', HAS_TONGUE: '#e6c2d3', MENTIONS_PULSE: '#d9c6e6',
-  MANIFESTS: '#e0b4a8', P_LOC: '#bcd6c2', P_NAT: '#e3c9a8',
-  S_LOC: '#bcd6c2', S_NAT: '#e3c9a8', Q_NAT: '#e3c9a8', CONTAINS: '#a9c9bd', EVIDENCE: '#c08a8a',
-  PRESCRIBES: '#cfc6b6', IND_S: '#b9d0dd', HAS_Q: '#d9cdb8', default: '#cfc6b6',
+/* 边按「一条主链 + 五类辅助」分 8 组配色：
+   主链 = 症状→证候→方→药，只有这三段带箭头；其余辅助边无箭头，减少视觉噪音。 */
+const EDGE_GROUPS = {
+  evidence: { name: '症状→证候', color: '#3B5BDB', w: 1.6, arrow: 'fwd' },
+  treats:   { name: '证→方',     color: '#E8590C', w: 2.2, arrow: 'rev' },
+  compose:  { name: '方→药',     color: '#2B8A3E', w: 1.4, arrow: 'fwd' },
+  patho:    { name: '病机病位病性', color: '#868E96', w: 1.1, arrow: 'none', line: 'dashed' },
+  tonguemai:{ name: '舌脉',      color: '#7048E8', w: 1.1, arrow: 'none' },
+  clause:   { name: '条文文献',   color: '#A98467', w: 1.0, arrow: 'none', line: 'dotted' },
+  note:     { name: '方剂附注',   color: '#495057', w: 1.0, arrow: 'none' },
+  source:   { name: '方→出处条文', color: '#A98467', w: 1.2, arrow: 'rev', line: 'dotted' },
+  disease:  { name: '病→证',     color: '#7A5C3E', w: 1.6, arrow: 'rev' },
+  subst:    { name: '今用代用',   color: '#C2255C', w: 1.4, arrow: 'fwd', line: 'dashed' },
+  subst_no: { name: '禁用勿代',   color: '#D6336C', w: 1.6, arrow: 'fwd' },
+  belong:   { name: '归属同义',   color: '#0C8599', w: 1.2, arrow: 'none', line: 'dashed' },
+  other:    { name: '其他',      color: '#CED4DA', w: 1.0, arrow: 'none' },
+};
+const REL_GROUP = {
+  EVIDENCE: 'evidence',
+  TREATS: 'treats',
+  CONTAINS: 'compose', TB_HERB: 'compose', F_PREP: 'compose', PAOZHI: 'compose',
+  MANIFESTS: 'patho', P_LOC: 'patho', P_NAT: 'patho', D_MANIFESTS: 'patho',
+  S_LOC: 'patho', S_NAT: 'patho', Q_NAT: 'patho',
+  HAS_PULSE: 'tonguemai', HAS_TONGUE: 'tonguemai', PU_NAT: 'tonguemai', PU_LOC: 'tonguemai',
+  T_NAT: 'tonguemai', T_LOC: 'tonguemai', T_HAS: 'tonguemai', T_AREA: 'tonguemai',
+  TA_LOC: 'tonguemai', PART_LOC: 'tonguemai', MENTIONS_PULSE: 'tonguemai', MENTIONS_TONGUE: 'tonguemai',
+  PRESCRIBES: 'source', APPEARS_IN: 'clause', IN_CHAPTER: 'clause', IN_BOOK: 'clause',
+  HAS_DECOCTION: 'note', F_AFTERCARE: 'note', F_REACTION: 'note', CONTRA: 'note',
+  SYN_IS_A: 'belong', IN_DISEASE: 'disease', IND_D: 'belong', H_MERIDIAN: 'belong',
+  PART_OF: 'belong', RELATES_TO: 'belong', HERB_SAME_AS: 'belong',
+  SUBSTITUTE: 'subst',
 };
 
-const BUILD = 'P12.1';
+const BUILD = 'P13.4';
 // 自动取景的下限：由"最小字号"反推，节点标签基准 11px，低于 10px 就不再缩
 const BASE_FONT = 11;   // 节点标签字号（与 style 里 node 的 font-size 一致）
 const MIN_FONT = 10;    // 允许的最小可读字号
@@ -76,6 +102,9 @@ const PROP_CN = {
   application: '运用', differentiation: '鉴别', song: '方歌', cases: '医案举例',
   quotes: '方论选录', syndrome_text: '主治证名（教材）', dose_raw: '剂量原文', dose_g: '折算',
   name_raw: '原文药名', prep: '炮制', aliases: '别名',
+  overview: '概述', cause: '病因', pathogenesis: '病机', location_text: '病位',
+  path_factor: '病理因素', principle: '治则',
+  manifestations: '临床表现', mechanism_text: '证机概要', treatment: '治法',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -252,8 +281,9 @@ async function doAsk() {
 
   // 直接查方名/药名：把这一方/一药当一等公民，先取详情再渲染
   const exact = ((d.by_name || []).find(x => x.exact)) || null;   // 输入就是方名时，这首方排第一
+  const sameName = (arr) => (arr || []).find(x => terms.includes(x.name)) || (arr || [])[0] || null;
   const primary = exact ? { id: exact.uid, name: exact.name }
-    : ((fd.formulas && fd.formulas[0]) || (fd.herbs && fd.herbs[0]) || ((fd.syndromes || [])[0]) || null);
+    : (sameName(fd.formulas) || sameName(fd.herbs) || ((fd.syndromes || [])[0]) || null);
   let card = null;
   if (primary) {
     try { card = await api('/api/detail', { uid: primary.id }); } catch (e) { card = null; }
@@ -276,17 +306,18 @@ function renderResults(d, terms, fd, card) {
 
   // 被名字检索命中的词，不再骂"识别不了"（自己刚找到又说没有，最气人）
   const hits = new Set();
-  for (const x of [...fd.formulas, ...fd.herbs, ...(fd.syndromes || [])]) { hits.add(x.name.replace(/证$/, '')); hits.add(x.name); }
+  for (const x of [...fd.formulas, ...fd.herbs, ...(fd.syndromes || []), ...(fd.diseases || [])]) { hits.add(x.name.replace(/证$/, '')); hits.add(x.name); }
   const missed = (d.missed || []).filter(t => ![...hits].some(h => h.includes(t) || t.includes(h)));
   if (missed.length) {
     html += `<div class="missed">识别不了：${missed.map(esc).join('、')}（词典里没有，属正常）</div>`;
   }
 
-  if (fd.formulas.length || fd.herbs.length || (fd.syndromes || []).length) {
+  if (fd.formulas.length || fd.herbs.length || (fd.syndromes || []).length || (fd.diseases || []).length) {
     html += `<div class="sec">按名字找到</div><div class="namehits">`;
     for (const x of fd.formulas) html += `<span class="nh" data-gid="${esc(x.id)}">方·${esc(x.name)}<em>${esc(x.sub || '')}</em></span>`;
     for (const x of (fd.syndromes || [])) html += `<span class="nh zz" data-gid="${esc(x.id)}">证·${esc(x.name)}<em>${esc(x.sub || '')}</em></span>`;
     for (const x of fd.herbs) html += `<span class="nh herb" data-gid="${esc(x.id)}">药·${esc(x.name)}<em>${esc(x.sub || '')}</em></span>`;
+    for (const x of (fd.diseases || [])) html += `<span class="nh dz" data-gid="${esc(x.id)}">病·${esc(x.name)}<em>${esc(x.sub || '')}</em></span>`;
     html += `</div>`;
   }
 
@@ -316,7 +347,7 @@ function renderResults(d, terms, fd, card) {
   for (const s of d.syndromes) {
     const uids = [s.uid, ...s.formulas.map(f => f.uid)].join(',');
     html += `<div class="card" data-uids="${esc(uids)}">
-      <div class="card-h"><b>${esc(s.name)}</b><span class="tag fz">${esc(s.system)}轨</span>
+      <div class="card-h"><b>${esc(s.name)}</b><span class="tag fz">${esc(s.system === '内科病证' ? '内科' : s.system + '轨')}</span>
         <span class="tag">病机 ${s.hits}/${s.total}${s.bad ? ' · 对立 ' + s.bad : ''}</span>
         ${(s.pulse_hits || s.tongue_hits) ? `<span class="tag tm">脉${s.pulse_hits || 0} 舌${s.tongue_hits || 0}</span>` : ''}
         ${s.std_code ? `<span class="tag code">${esc(s.std_code)}</span>` : ''}
@@ -329,8 +360,27 @@ function renderResults(d, terms, fd, card) {
     </div>`;
   }
 
+  if ((d.syndromes_nk || []).length) {
+    html += `<div class="sec">内科病证 · 《中医内科学》53 病 <i class="dim">教材归纳，待校；不进经方证排名</i></div>`;
+    for (const s of d.syndromes_nk) {
+      const uids = [s.uid, ...s.formulas.map(f => f.uid), ...(s.diseases || []).map(x => x.uid)].join(',');
+      html += `<div class="card" data-uids="${esc(uids)}">
+        <div class="card-h"><b>${esc(s.name)}</b><span class="tag fz">内科</span>
+          ${s.group ? `<span class="tag">${esc(s.group)}</span>` : ''}
+          <span class="tag tm">症${s.hits || 0} 脉${s.pulse_hits || 0} 舌${s.tongue_hits || 0}</span>
+          <span class="score">${Math.round((s.score || 0) * 100)}%</span></div>
+        ${(s.diseases || []).length ? `<div class="namehits">${s.diseases.map(x => `<span class="nh dz" data-gid="${esc(x.uid)}">病·${esc(x.name)}</span>`).join('')}</div>` : ''}
+        ${s.treatment ? `<div class="tx eff">治法：${esc(s.treatment)}</div>` : ''}
+        ${s.manifestations ? `<div class="tx ind">${esc(s.manifestations.slice(0, 160))}</div>` : ''}
+        <div class="forms">${s.formulas.length
+          ? s.formulas.map(f => `<span class="fm">${esc(f.name)}<em>${esc(f.source || '未标来源')}</em></span>`).join('')
+          : '<span class="fm none">该证尚未挂方</span>'}</div>
+      </div>`;
+    }
+  }
+
   if ((d.diseases || []).length) {
-    html += `<div class="sec">疑似病 · 按《中医病证分类与代码》GB/T 15657</div>`;
+    html += `<div class="sec">疑似病 · 金匮病（GB/T 15657）＋《中医内科学》53 病</div>`;
     for (const x of d.diseases) {
       const uids = [x.uid, ...x.formulas.map(f => f.uid)].join(',');
       html += `<div class="card dz" data-uids="${esc(uids)}">
@@ -465,6 +515,8 @@ function entityCard(d, fd) {
         <div class="ec-wrap">${chips(tb.items, 'comp')}</div>` : ''}
       ${comp && (!tb || !sameComp(tb, comp)) ? `<div class="ent-sec">组成${tb ? '·原书条文' : ''} <i class="dim">${comp.items.length} 味</i></div>
         <div class="ec-wrap">${chips(comp.items, 'comp')}</div>` : ''}
+      ${(d.subst || []).length ? `<div class="ent-sec">今用代用 <i class="dim">非等同，原文不改</i></div>
+        <div class="tx">${d.subst.map(x => `${esc(x.from)} → ${esc(x.to)}<i class="dim">（${esc(x.kind)}${x.limit ? '；' + esc(x.limit) : ''}）</i>`).join('<br>')}</div>` : ''}
       ${drop('证治机理', P.mechanism)}${drop('方解', P.analysis)}${drop('配伍特点', P.features)}
       ${drop('运用', P.application)}${drop('鉴别', P.differentiation)}${drop('用法', P.usage)}
       ${P.song ? `<div class="ent-sec">方歌</div><div class="tx song">${esc(P.song)}</div>` : ''}
@@ -570,12 +622,16 @@ function initCy() {
       { selector: 'node.hidden', style: { display: 'none' } },
       {
         selector: 'edge', style: {
-          width: 1.1, 'line-color': 'data(color)', 'target-arrow-color': 'data(color)',
-          'target-arrow-shape': 'triangle', 'arrow-scale': 0.6, 'curve-style': 'bezier',
+          width: 'data(w)', 'line-color': 'data(color)', 'target-arrow-color': 'data(color)',
+          'target-arrow-shape': 'triangle', 'arrow-scale': 0.7, 'curve-style': 'bezier',
         },
       },
-      { selector: 'edge.hit', style: { width: 2.2 } },
-      { selector: 'edge[rel="EVIDENCE"]', style: { 'line-style': 'dashed', width: 1.4 } },
+      { selector: 'edge.rev', style: { 'source-arrow-shape': 'triangle', 'target-arrow-shape': 'none',
+          'source-arrow-color': 'data(color)' } },
+      { selector: 'edge.plain', style: { 'target-arrow-shape': 'none', 'source-arrow-shape': 'none' } },
+      { selector: 'edge.dash', style: { 'line-style': 'dashed' } },
+      { selector: 'edge.dotdot', style: { 'line-style': 'dotted' } },
+      { selector: 'edge.hit', style: { width: 'data(w2)' } },
       { selector: 'edge:selected', style: { width: 2.6, 'line-color': '#b3352c', 'target-arrow-color': '#b3352c' } },
     ],
     layout: { name: 'preset' },
@@ -584,35 +640,29 @@ function initCy() {
     maxZoom: 3,
   });
 
-  let lastTap = { id: null, t: 0 };
   S.cy.on('dbltap', 'node', (e) => { expand(e.target.id(), true); });
-  S.cy.on('tap', 'node', (e) => {
-    const id = e.target.id();
-    const now = Date.now();
-    showDetail(id);
-    if (lastTap.id === id && now - lastTap.t < 380) expand(id, true);
-    // 单击方剂/药材就直接把关联铺出来，不必先学会双击
-    else if (/^(F|H):/.test(id) && !S.expanded.has(id)) expand(id, false);
-    lastTap = { id, t: now };
-  });
+  // 单击只出详情，不自动铺邻居（白芍这类有上百个方，一铺就把原图挤走）；展开走双击或详情里的「展开邻居」
+  S.cy.on('tap', 'node', (e) => { showDetail(e.target.id()); });
   S.cy.on('tap', (e) => { if (e.target === S.cy) hideDetail(); });
 }
 
 let LAYOUT_MODE = 'layered';
 
 /* 自研层次布局：按类型严格分列，从左到右
-   症状 → 脉象/舌象 → 病位/病性 → 病机 → 证候/病 → 方 → 药（煎服/服后/禁忌）→ 条文
-   脉象、舌象是四诊所得，排在证候之前，和症状不同列；列/行间距按节点数与画布自适应 */
+   症状 → 脉象/舌象 → 病位/病性 → 病机 → 病 → 证候 → 方 → 药 → 附注（煎服/服后/禁忌）→ 条文
+   脉象、舌象是四诊所得，排在证候之前，和症状不同列；病单独一列在证候左侧（病→常见证型）；
+   附注排在药之后（因在前果在后、主在前从在后），条文留最右当引证区；列/行间距按节点数与画布自适应 */
 const LAYER = {
   Symptom: 0, SymptomQualifier: 0, Alias: 0,
   Pulse: 1, Tongue: 1, TongueArea: 1,
   Location: 2, Nature: 2,
   Pathogenesis: 3,
-  Syndrome: 4, Disease: 4, TreatmentMethod: 4,
-  Formula: 5,
-  Decoction: 6, Aftercare: 6, Reaction: 6, Contraindication: 6,
+  Disease: 4,
+  Syndrome: 5, TreatmentMethod: 5,
+  Formula: 6,
   Herb: 7,
-  Clause: 8,
+  Decoction: 8, Aftercare: 8, Reaction: 8, Contraindication: 8,
+  Clause: 9,
 };
 
 function layeredRun(cy, animate) {
@@ -723,13 +773,24 @@ function elOf(n) {
   };
 }
 function eOf(e) {
+  // 「禁用勿代」也是一种 SUBSTITUTE，但语义相反（喝不得），必须换成警示色，不能和"可用代"同色
+  const gname = (e.rel === 'SUBSTITUTE' && String(e.kind || '').includes('禁')) ? 'subst_no'
+              : (REL_GROUP[e.rel] || 'other');
+  const g = EDGE_GROUPS[gname];
+  const cls = [];
+  if (e.hit) cls.push('hit');
+  if (g.arrow === 'rev') cls.push('rev');        // 语义流向与数据方向相反：箭头画在起点
+  if (g.arrow === 'none') cls.push('plain');     // 辅助边不画箭头
+  if (g.line === 'dashed') cls.push('dash');
+  if (g.line === 'dotted') cls.push('dotdot');
   return {
     group: 'edges',
     data: {
       id: e.source + '|' + e.target + '|' + e.rel, source: e.source, target: e.target,
-      rel: e.rel, color: ECOLOR[e.rel] || ECOLOR.default,
+      rel: e.rel, grp: gname, kind: e.kind || null,
+      color: g.color, w: g.w, w2: g.w + 1.2,
     },
-    classes: e.hit ? 'hit' : '',
+    classes: cls.join(' '),
   };
 }
 
@@ -950,11 +1011,28 @@ function renderLegend() {
   cy.nodes().forEach(n => { const t = n.data('type'); types[t] = (types[t] || 0) + 1; });
   const box = $('legend');
   const keys = Object.keys(types).sort((a, b) => types[b] - types[a]);
-  box.innerHTML = keys.map(t =>
+  // 节点类型 + 边分组两段图例
+  const rels = {};
+  const groups = {};
+  cy.edges().forEach(e => {
+    const gk = e.data('grp') || REL_GROUP[e.data('rel')] || 'other';
+    groups[gk] = (groups[gk] || 0) + 1;
+  });
+  const order = ['evidence', 'treats', 'disease', 'compose', 'subst', 'subst_no', 'patho', 'tonguemai', 'clause', 'source', 'note', 'belong', 'other'];
+  const nodeHtml = keys.map(t =>
     `<div class="lg ${S.hiddenTypes.has(t) ? 'off' : ''}" data-t="${esc(t)}">
        <span class="dot" style="background:${COLOR[t] || '#8d8579'}"></span>
        <span>${esc(TYPE_CN(t))} <small style="color:#9a948a">${types[t]}</small></span>
      </div>`).join('');
+  const edgeHtml = order.filter(k => groups[k]).map(k => {
+    const g = EDGE_GROUPS[k];
+    const dash = g.line === 'dashed' ? 'border-top-style:dashed' : (g.line === 'dotted' ? 'border-top-style:dotted' : '');
+    return `<div class="lg" title="${esc(g.name)}">
+       <span style="display:inline-block;width:14px;height:0;border-top:${Math.max(2, g.w + 0.8)}px solid ${g.color};${dash}"></span>
+       <span>${esc(g.name)} <small style="color:#9a948a">${groups[k]}</small></span>
+     </div>`;
+  }).join('');
+  box.innerHTML = nodeHtml + (edgeHtml ? `<div style="margin:6px 0 2px;font-size:11px;color:#9a948a">边</div>` + edgeHtml : '');
   box.querySelectorAll('.lg').forEach(el => el.onclick = () => {
     const t = el.dataset.t;
     if (S.hiddenTypes.has(t)) S.hiddenTypes.delete(t); else S.hiddenTypes.add(t);

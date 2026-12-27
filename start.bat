@@ -1,5 +1,5 @@
 @echo off
-title TCM Query System  [build P12.1]
+title TCM Query System  [build P13.4]
 cd /d %~dp0
 echo ============================================================
 echo   TCM Query System  [build P10]  starting local service ...

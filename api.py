@@ -63,7 +63,7 @@ COLS = {
     "PulsePart": ["name", "side", "pos", "zang", "note"],
     "Pulse": ["name", "keys", "alias", "position", "rate", "force", "body", "tension", "fluency", "rhythm", "feature", "indication", "source"],
     "Herb": ["name", "latin", "bcao_grade", "toxicity", "flavor", "nature", "meridian", "efficacy",
-             "bc_part", "bc_seq", "indication", "bc_text", "bc_source", "source", "aliases"],
+             "bc_part", "bc_seq", "indication", "bc_text", "bc_source", "source", "aliases", "note"],
     "Formula": ["name", "tkind", "tparent", "efficacy", "indication", "tbook", "tsec", "usage",
                 "mechanism", "analysis", "features", "application", "differentiation",
                 "song", "cases", "quotes", "comp_raw", "primary_clause_uid", "primary_text",
@@ -73,13 +73,15 @@ COLS = {
     "Reaction": ["kind", "manifest", "mechanism", "handling"],
     "Contraindication": ["category", "text"],
     "Clause": ["book", "chapter_no", "no", "text", "note"],
-    "Syndrome": ["name", "system", "source", "std_code", "note", "def", "aliases"],
+    "Syndrome": ["name", "system", "source", "std_code", "note", "def", "aliases",
+                  "grp", "manifestations", "mechanism_text", "treatment"],
     "Pathogenesis": ["name"],
     "Location": ["name", "category"],
     "Nature": ["name", "grp"],
     "SymptomQualifier": ["dimension", "value"],
     "Alias": ["text", "note"],
-    "Disease": ["name", "category", "std_code"],
+    "Disease": ["name", "category", "std_code", "overview", "cause", "pathogenesis",
+                "location_text", "path_factor", "principle", "source"],
     "Chapter": ["book_id", "no", "name"],
     "Book": ["name", "edition", "provider"],
     "Decoction": ["water", "fire", "duration", "yield", "dose_each", "temp"],
@@ -107,7 +109,7 @@ SPEC = {
     "Syndrome": {"out": [("MANIFESTS", "Pathogenesis"), ("IN_DISEASE", "Disease"),
                          ("HAS_PULSE", "Pulse"), ("HAS_TONGUE", "Tongue"),
                          ("SYN_IS_A", "Syndrome"), ("SYN_ALIAS", "Alias")],
-                 "in": [("TREATS", "Formula"), ("EVIDENCE", "Symptom")]},
+                 "in": [("TREATS", "Formula"), ("EVIDENCE", "Symptom"), ("SYN_IS_A", "Syndrome")]},
     "Pulse": {"out": [("PU_NAT", "Nature"), ("PU_LOC", "Location"), ("MENTIONS_PULSE", "Clause")],
               "in": [("HAS_PULSE", "Syndrome")]},
     "Tongue": {"out": [("T_AREA", "TongueArea"), ("T_HAS", "Tongue"), ("T_NAT", "Nature"),
@@ -124,8 +126,10 @@ SPEC = {
                 # Kuzu 名字不区分大小写，引用时会当成节点表而报错。等"煎服法/药后反应"那批数据
                 # 入库前，把 DDL 里这两张关系表改名为 F_AFTERCARE / F_REACTION 再加进来。
                 "in": [("PRESCRIBES", "Clause"), ("DERIVED_FROM", "Formula"), ("MODIFIED_TO", "Formula")]},
-    "Herb": {"out": [("H_ALIAS", "Alias"), ("H_MERIDIAN", "Location"), ("PAOZHI", "Herb")],
-             "in": [("CONTAINS", "Formula"), ("F_PREP", "Formula"), ("TB_HERB", "Formula"), ("PAOZHI", "Herb")]},
+    "Herb": {"out": [("H_ALIAS", "Alias"), ("H_MERIDIAN", "Location"), ("PAOZHI", "Herb"),
+                     ("HERB_SAME_AS", "Herb"), ("SUBSTITUTE", "Herb")],
+             "in": [("CONTAINS", "Formula"), ("F_PREP", "Formula"), ("TB_HERB", "Formula"), ("PAOZHI", "Herb"),
+                    ("HERB_SAME_AS", "Herb"), ("SUBSTITUTE", "Herb")]},
     "Clause": {"out": [("PRESCRIBES", "Formula"), ("MENTIONS_PULSE", "Pulse"), ("MENTIONS_TONGUE", "Tongue")],
                "in": [("APPEARS_IN", "Symptom"), ("ATTESTED_IN", "Alias")]},
     "Alias": {"out": [("ATTESTED_IN", "Clause")], "in": [("S_ALIAS", "Symptom"), ("H_ALIAS", "Herb"), ("F_ALIAS", "Formula")]},
@@ -149,7 +153,8 @@ PROPS = {"PulsePart": ["side", "pos", "zang", "note"], "PAOZHI": ["method", "pur
          "F_REACTION": ["kind"],
          "CONTRA": ["category", "text"],
          "HAS_PULSE": ["weight", "source"], "HAS_TONGUE": ["weight", "source"],
-         "SYN_IS_A": ["level", "basis"],
+         "SYN_IS_A": ["level", "basis"], "HERB_SAME_AS": ["level", "basis"],
+         "SUBSTITUTE": ["kind", "scope", "limit_text", "basis"],
          "MENTIONS_PULSE": ["quote"], "MENTIONS_TONGUE": ["quote"], "TA_LOC": ["kind"],
          "T_HAS": ["seq"], "T_NAT": ["weight"], "T_LOC": ["weight"],
          "PU_NAT": ["weight"], "PU_LOC": ["weight"]}
@@ -159,13 +164,14 @@ REL_CN = {
     "P_LOC": "病位", "P_NAT": "病性", "S_LOC": "病位", "S_NAT": "提示病性",
     "Q_NAT": "修饰提示病性", "HAS_Q": "可用的修饰", "S_ALIAS": "别名", "H_ALIAS": "别名",
     "F_ALIAS": "别名", "APPEARS_IN": "出现条文", "PRESCRIBES": "原方条文",
-    "ATTESTED_IN": "别名出处", "IN_DISEASE": "所属病", "H_MERIDIAN": "归经",
+    "ATTESTED_IN": "别名出处", "IN_DISEASE": "常见证型", "H_MERIDIAN": "归经",
     "PART_OF": "上级部位", "RELATES_TO": "藏象关系", "EVIDENCE": "证候证据",
     "IN_CHAPTER": "所属篇", "HAS_DECOCTION": "煎服法", "F_AFTERCARE": "服后调护",
     "F_REACTION": "药后反应", "D_MANIFESTS": "病机", "CONTRA": "禁忌", "DERIVED_FROM": "衍化自",
     "MODIFIED_TO": "加减方", "REALIZES": "治法", "IND_D": "主治病",
     "HAS_PULSE": "舌脉·脉", "HAS_TONGUE": "舌脉·舌", "MENTIONS_PULSE": "原文脉象",
-    "SYN_IS_A": "细化自", "SYN_ALIAS": "教材/别名",
+    "SYN_IS_A": "细化自", "SYN_ALIAS": "教材/别名", "HERB_SAME_AS": "同物异名",
+    "SUBSTITUTE": "今用代用",
     "MENTIONS_TONGUE": "原文舌象", "T_AREA": "舌部位", "TA_LOC": "候脏腑", "T_HAS": "构成要素",
     "T_NAT": "舌主病性", "T_LOC": "舌候病位", "PU_NAT": "脉主病性", "PU_LOC": "脉候病位",
 }
@@ -183,7 +189,7 @@ TYPE_CN = {
 CAPTION = {
     ("TREATS", "out"): "所治证候", ("TREATS", "in"): "治此证的方",
     ("IND_S", "out"): "主治症状", ("IND_S", "in"): "主治此症的方",
-    ("PRESCRIBES", "out"): "方出处", ("PRESCRIBES", "in"): "原方条文",
+    ("PRESCRIBES", "out"): "出处条文", ("PRESCRIBES", "in"): "出自此条的方",
     ("HAS_DECOCTION", "out"): "煎服法", ("HAS_DECOCTION", "in"): "所属方",
     ("F_AFTERCARE", "out"): "服后调护", ("F_AFTERCARE", "in"): "所属方",
     ("F_REACTION", "out"): "药后反应", ("F_REACTION", "in"): "所属方",
@@ -200,7 +206,7 @@ CAPTION = {
     ("HAS_Q", "out"): "可用的修饰", ("HAS_Q", "in"): "可用于",
     ("S_ALIAS", "in"): "别名属于", ("H_ALIAS", "in"): "别名属于", ("F_ALIAS", "in"): "别名属于",
     ("ATTESTED_IN", "out"): "别名出处",
-    ("IN_DISEASE", "out"): "所属病", ("IN_DISEASE", "in"): "此病下的证",
+    ("IN_DISEASE", "out"): "所属病", ("IN_DISEASE", "in"): "常见证型",
     ("IND_D", "in"): "主治此病的方",
     ("H_MERIDIAN", "out"): "归经", ("H_MERIDIAN", "in"): "归此经的药",
     ("PART_OF", "out"): "上级部位", ("PART_OF", "in"): "下级部位",
@@ -211,6 +217,8 @@ CAPTION = {
     ("HAS_PULSE", "out"): "典型脉象", ("HAS_PULSE", "in"): "见此脉的证",
     ("SYN_IS_A", "out"): "细化自（标准证）", ("SYN_IS_A", "in"): "下含教材证",
     ("SYN_ALIAS", "out"): "教材/别名",
+    ("HERB_SAME_AS", "out"): "同物异名（古名）", ("HERB_SAME_AS", "in"): "同物异名（今分规格）",
+    ("SUBSTITUTE", "out"): "今用代用（非等同）", ("SUBSTITUTE", "in"): "此药的古方原用药",
     ("HAS_TONGUE", "out"): "典型舌象", ("HAS_TONGUE", "in"): "见此舌的证",
     ("MENTIONS_PULSE", "out"): "原文脉象", ("MENTIONS_PULSE", "in"): "原条出处",
     ("MENTIONS_TONGUE", "out"): "原文舌象", ("MENTIONS_TONGUE", "in"): "原条出处",
@@ -337,7 +345,7 @@ def find(q, limit=6):
     if not q:
         return {"q": q, "formulas": [], "herbs": [], "clauses": []}
     c = conn()
-    out = {"q": q, "formulas": [], "herbs": [], "clauses": [], "syndromes": []}
+    out = {"q": q, "formulas": [], "herbs": [], "clauses": [], "syndromes": [], "diseases": []}
     with LOCK:
         try:
             rows = tcm.q(c, "MATCH (f:Formula) WHERE f.name CONTAINS $q OR f.aliases CONTAINS $p "
@@ -358,6 +366,13 @@ def find(q, limit=6):
                             "RETURN s.uid, s.name, s.system LIMIT $l",
                          {"q": q, "p": "|" + q + "|", "l": limit})
             out["syndromes"] = [{"id": r[0], "name": r[1], "sub": (r[2] or "") + "轨"} for r in rows]
+        except Exception:
+            pass
+        try:
+            rows = tcm.q(c, "MATCH (d:Disease) WHERE d.name CONTAINS $q OR d.aliases CONTAINS $p "
+                            "RETURN d.uid, d.name, d.category LIMIT $l",
+                         {"q": q, "p": "|" + q + "|", "l": limit})
+            out["diseases"] = [{"id": r[0], "name": r[1], "sub": r[2] or ""} for r in rows]
         except Exception:
             pass
         try:
@@ -410,6 +425,19 @@ def neighbors(uid):
                 edges = [e for e in out
                          if not (e.get("rel") == "TB_HERB" and e["target"] in bases)]
         nodes, edges = _dedupe_tb(nodes, edges)
+        # 双轨：同一首方连到「六经证」和「教材证名」两个节点时，把两者之间的 SYN_IS_A(异名) 也画出来，
+        # 否则图上两个证并列，看不出它们其实是同一个证
+        if label == "Formula":
+            sids = [n["id"] for n in nodes if n.get("type") == "Syndrome"]
+            if len(sids) > 1:
+                have = {(e["source"], e["target"], e["rel"]) for e in edges}
+                for a, b, lv, bs in tcm.q(c, """MATCH (a:Syndrome)-[r:SYN_IS_A]->(b:Syndrome)
+                                                WHERE a.uid IN $x AND b.uid IN $x
+                                                RETURN a.uid, b.uid, r.level, r.basis""", {"x": sids}):
+                    if (a, b, "SYN_IS_A") not in have:
+                        have.add((a, b, "SYN_IS_A"))
+                        edges.append({"source": a, "target": b, "rel": "SYN_IS_A",
+                                      "level": lv, "basis": bs})
     return {"uid": uid, "label": label, "nodes": nodes, "edges": edges}
 
 
@@ -553,11 +581,18 @@ def detail(uid):
             extra.append("原文：" + str(e["quote"]))
         if rel == "TA_LOC" and e.get("kind"):
             extra.append(str(e["kind"]))
+        if rel == "SUBSTITUTE":
+            if e.get("kind"):
+                extra.append(str(e["kind"]))
+            if e.get("limit_text"):
+                extra.append("注意：" + str(e["limit_text"]))
         if e.get("source_type"):
             extra.append(str(e["source_type"]))
         if e.get("weight") not in (None, "") and rel not in ("HAS_PULSE", "HAS_TONGUE"):
             extra.append(f"权重 {e['weight']}")
         cap = CAPTION.get((rel, "out" if outgoing else "in")) or REL_CN.get(rel, rel)
+        if rel == "SYN_IS_A" and (e.get("level") or "") == "异名":
+            cap = "教材异名（同一证）"
         g = groups.setdefault(cap, [])
         if not any(x["id"] == other for x in g):
             g.append({**item, "extra": " ".join(extra)})
@@ -571,7 +606,27 @@ def detail(uid):
         for k, items in groups.items():
             if items and items[0].get("type") == "Clause" and pc:
                 items.sort(key=lambda it: 0 if it.get("id") == pc else 1)
-    return {"uid": uid, "label": label, "cn": TYPE_CN.get(label, label), "name": name,
+    # 方里的药若存在"今用代用"（人参→党参 之类），在方详情顶部点一句，原文不动
+    subst = []
+    if label == "Formula":
+        with LOCK:
+            try:
+                for hn, an, kind, lim in tcm.q(c, """MATCH (f:Formula {uid:$f})-[:CONTAINS]->(h:Herb)-[s:SUBSTITUTE]->(a:Herb)
+                                                     RETURN h.name, a.name, s.kind, s.limit_text""", {"f": uid}):
+                    subst.append({"from": hn, "to": an, "kind": kind, "limit": lim})
+                for hn, an, kind, lim in tcm.q(c, """MATCH (f:Formula {uid:$f})-[:TB_HERB]->(h:Herb)-[s:SUBSTITUTE]->(a:Herb)
+                                                     RETURN h.name, a.name, s.kind, s.limit_text""", {"f": uid}):
+                    subst.append({"from": hn, "to": an, "kind": kind, "limit": lim})
+            except Exception:
+                subst = []
+        seen = set(); uniq = []
+        for x in subst:
+            k = (x["from"], x["to"], x["kind"])
+            if k in seen:
+                continue
+            seen.add(k); uniq.append(x)
+        subst = uniq
+    return {"uid": uid, "label": label, "cn": TYPE_CN.get(label, label), "name": name, "subst": subst,
             "props": {k: v for k, v in props.items()},
             "groups": [{"rel": k, "items": v} for k, v in groups.items()]}
 
@@ -689,6 +744,22 @@ def seed_graph(ask):
         for f in di["formulas"]:
             add(f["uid"], "Formula", f["name"])
             edges.append({"source": f["uid"], "target": di["uid"], "rel": "IND_D",
+                          "source_type": f["source"]})
+        # 病 → 常见证型（数据方向是 证→病，前端按语义翻箭头）：教材 53 病的证型都挂在这里
+        for su, sname, st in tcm.q(c, """MATCH (sy:Syndrome)-[:IN_DISEASE]->(d:Disease {uid:$d})
+                                         RETURN sy.uid, sy.name, sy.source LIMIT 40""", {"d": di["uid"]}):
+            add(su, "Syndrome", sname)
+            edges.append({"source": su, "target": di["uid"], "rel": "IN_DISEASE", "source_type": st})
+
+    # 内科病证层（《中医内科学》53 病）：证型 → 所治方、证型 → 所属病，让"病"占住自己那一列
+    for sy in (ask.get("syndromes_nk") or []):
+        add(sy["uid"], "Syndrome", sy["name"])
+        for d in sy.get("diseases") or []:
+            add(d["uid"], "Disease", d["name"])
+            edges.append({"source": sy["uid"], "target": d["uid"], "rel": "IN_DISEASE"})
+        for f in sy["formulas"]:
+            add(f["uid"], "Formula", f["name"])
+            edges.append({"source": f["uid"], "target": sy["uid"], "rel": "TREATS",
                           "source_type": f["source"]})
 
     for cl in ask["clauses"][:20]:
